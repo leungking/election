@@ -1,0 +1,16 @@
+hooey-election:
+  title: 业委会选举
+  settings:
+    committee_tag_slug: 业委会标签 slug
+    committee_tag_id: 业委会标签 ID 覆盖（0 = 按 slug 解析）
+    resident_group_id: 认证住户组 ID 覆盖（0 = 按名称解析）
+    resident_group_name: 认证住户组名称
+    committee_group_id: 业委会成员组 ID 覆盖（0 = 按名称解析）
+    committee_group_name: 业委会成员组名称
+    quorum_percent: 参与率门槛（%，0 = 关闭）
+    residence_membership_table: 房屋成员表名（空 = 自动探测）
+  status:
+    nomination: 提名中
+    publicity: 公示中
+    voting: 投票中
+    ended: 已结束

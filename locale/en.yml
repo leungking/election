@@ -1,0 +1,16 @@
+hooey-election:
+  title: Committee Election
+  settings:
+    committee_tag_slug: Committee tag slug
+    committee_tag_id: Committee tag ID override (0 = resolve by slug)
+    resident_group_id: Resident group ID override (0 = resolve by name)
+    resident_group_name: Resident group name
+    committee_group_id: Committee group ID override (0 = resolve by name)
+    committee_group_name: Committee group name
+    quorum_percent: Turnout quorum percent (0 = off)
+    residence_membership_table: Residence membership table (empty = auto-detect)
+  status:
+    nomination: Nomination
+    publicity: Publicity
+    voting: Voting
+    ended: Ended

@@ -2,18 +2,22 @@
 
 namespace Hooey\Election\Api\Controllers;
 
+use Flarum\User\Exception\PermissionDeniedException;
 use Flarum\User\User;
 use Hooey\Election\Election;
+use Hooey\Election\ElectionConfig;
 use Hooey\Election\ElectionNomination;
+use Illuminate\Database\QueryException;
 use Laminas\Diactoros\Response\JsonResponse;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
 /**
- * Nomination (any group-6 user, no admin approval: eligibility is the
- * nominee's group-6 membership itself) and candidate removal (admin /
- * group 7, publicity stage only; rows keep their status, never deleted).
+ * Nomination (any resident — resolved resident group or active residence
+ * membership — no admin approval) and candidate removal (admin /
+ * committee group, publicity stage only; rows keep their status, never
+ * deleted).
  */
 class ElectionNominationController implements RequestHandlerInterface
 {
@@ -44,7 +48,7 @@ class ElectionNominationController implements RequestHandlerInterface
         }
 
         if (! $this->isResident($actor)) {
-            throw new \Flarum\User\Exception\PermissionDeniedException();
+            throw new PermissionDeniedException();
         }
 
         $body = $this->body($request);
@@ -60,7 +64,7 @@ class ElectionNominationController implements RequestHandlerInterface
             return $this->error('被提名人不存在。');
         }
 
-        if (! in_array(self::RESIDENT_GROUP_ID, array_map('intval', $nominee->groups->pluck('id')->all()), true)) {
+        if (! ElectionConfig::isResident($nominee)) {
             return $this->error('被提名人须为认证住户。');
         }
 
@@ -70,11 +74,7 @@ class ElectionNominationController implements RequestHandlerInterface
             ->first();
 
         if ($existing) {
-            if ($existing->status !== ElectionNomination::STATUS_CANDIDATE) {
-                return $this->error('该候选人已在公示期被移除。');
-            }
-
-            return new JsonResponse(['data' => $this->nominationArray($existing)]);
+            return $this->existingNominationResponse($existing);
         }
 
         $nomination = new ElectionNomination();
@@ -82,15 +82,56 @@ class ElectionNominationController implements RequestHandlerInterface
         $nomination->nominator_id = $actor->id;
         $nomination->nominee_id = $nomineeId;
         $nomination->status = ElectionNomination::STATUS_CANDIDATE;
-        $nomination->save();
+
+        try {
+            $nomination->save();
+        } catch (QueryException $e) {
+            // Concurrent duplicate nomination hit the
+            // unique(election_id, nominee_id) index: that is a dedupe,
+            // not a 500.
+            if (! $this->isUniqueViolation($e)) {
+                throw $e;
+            }
+
+            $raced = ElectionNomination::where('election_id', $election->id)
+                ->where('nominee_id', $nomineeId)
+                ->first();
+
+            if ($raced) {
+                return $this->existingNominationResponse($raced);
+            }
+
+            return $this->error('该候选人已被提名。');
+        }
 
         return new JsonResponse(['data' => $this->nominationArray($nomination)], 201);
+    }
+
+    protected function existingNominationResponse(ElectionNomination $existing): ResponseInterface
+    {
+        if ($existing->status !== ElectionNomination::STATUS_CANDIDATE) {
+            return $this->error('该候选人已在公示期被移除。');
+        }
+
+        return new JsonResponse(['data' => $this->nominationArray($existing)]);
+    }
+
+    protected function isUniqueViolation(QueryException $e): bool
+    {
+        $sqlState = (string) $e->getCode();
+        $driverCode = isset($e->errorInfo[1]) ? (int) $e->errorInfo[1] : 0;
+
+        return $sqlState === '23000'
+            || $driverCode === 1062 // MySQL/MariaDB duplicate entry
+            || $driverCode === 19   // SQLite constraint
+            || str_contains($e->getMessage(), 'Duplicate entry')
+            || str_contains($e->getMessage(), 'UNIQUE constraint failed');
     }
 
     protected function remove(ServerRequestInterface $request, User $actor, Election $election, int $nid): ResponseInterface
     {
         if (! $this->isManager($actor)) {
-            throw new \Flarum\User\Exception\PermissionDeniedException();
+            throw new PermissionDeniedException();
         }
 
         if ($election->status !== Election::STATUS_PUBLICITY) {

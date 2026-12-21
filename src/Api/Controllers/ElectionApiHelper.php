@@ -7,18 +7,23 @@ use Flarum\Http\RequestUtil;
 use Flarum\User\Exception\PermissionDeniedException;
 use Flarum\User\User;
 use Hooey\Election\Election;
+use Hooey\Election\ElectionConfig;
 use Hooey\Election\ElectionNomination;
+use Hooey\Election\ResidenceMembership;
 use Illuminate\Support\Arr;
 use Laminas\Diactoros\Response\JsonResponse;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
+/**
+ * Shared controller helpers. Tag/group IDs always come from
+ * ElectionConfig (settings + name/slug resolution); no numeric site IDs
+ * are hardcoded here. The frontend receives server-computed
+ * can_manage / is_resident / is_admin booleans instead of guessing from
+ * group IDs.
+ */
 trait ElectionApiHelper
 {
-    public const COMMITTEE_TAG_ID = 7;
-    public const RESIDENT_GROUP_ID = 6;
-    public const COMMITTEE_GROUP_ID = 7;
-
     protected function actor(ServerRequestInterface $request): User
     {
         $actor = RequestUtil::getActor($request);
@@ -56,36 +61,51 @@ trait ElectionApiHelper
         return new JsonResponse(['errors' => [['detail' => $detail]]], $code);
     }
 
-    /** Group ids of the actor (ints). */
-    protected function actorGroupIds(User $actor): array
-    {
-        return array_map('intval', $actor->groups->pluck('id')->all());
-    }
-
     protected function isManager(User $actor): bool
     {
-        return $actor->isAdmin() || in_array(self::COMMITTEE_GROUP_ID, $this->actorGroupIds($actor), true);
+        return ElectionConfig::isManager($actor);
     }
 
     protected function isResident(User $actor): bool
     {
-        return in_array(self::RESIDENT_GROUP_ID, $this->actorGroupIds($actor), true);
+        return ElectionConfig::isResident($actor);
     }
 
-    /** Election pages follow committee-board visibility (tag7.viewForum). */
+    /** Server-computed capability flags for the frontend. */
+    protected function actorFlags(User $actor): array
+    {
+        return [
+            'can_manage' => $this->isManager($actor),
+            'is_resident' => $this->isResident($actor),
+            'is_admin' => $actor->isAdmin(),
+        ];
+    }
+
+    /** Election pages follow committee-board visibility (tag.viewForum). */
     protected function canViewCommittee(User $actor): bool
     {
         if ($actor->isAdmin()) {
             return true;
         }
 
-        $viewGroups = Permission::where('permission', 'tag'.self::COMMITTEE_TAG_ID.'.viewForum')
+        $tagId = ElectionConfig::committeeTagId();
+
+        if ($tagId === null) {
+            // Missing tag: fail closed for non-admins; the self-check
+            // endpoint tells the admin what to fix.
+            return false;
+        }
+
+        $viewGroups = Permission::where('permission', 'tag'.$tagId.'.viewForum')
             ->pluck('group_id')->all();
 
-        return ! empty(array_intersect(array_map('intval', $viewGroups), $this->actorGroupIds($actor)));
+        return ! empty(array_intersect(
+            array_map('intval', $viewGroups),
+            ElectionConfig::actorGroupIds($actor)
+        ));
     }
 
-    protected function visibleElection(User $actor, $id): ?Election
+    protected function visibleElection(User $actor, mixed $id): ?Election
     {
         if ($id === null || (int) $id <= 0 || ! $this->canViewCommittee($actor)) {
             return null;
@@ -101,18 +121,23 @@ trait ElectionApiHelper
         return ($nick !== null && $nick !== '') ? (string) $nick : $user->username;
     }
 
-    /** Candidate display: nickname + verified badge only, never any house data. */
-    protected function nomineeArray(User $user): array
+    /**
+     * Candidate display: nickname + verified badge only, never any house
+     * data. is_verified reflects an actual active residence membership,
+     * not merely resident-group membership.
+     */
+    protected function nomineeArray(User $user, ?bool $isVerified = null): array
     {
         return [
             'id' => (int) $user->id,
             'username' => $user->username,
             'nickname' => $this->displayName($user),
-            'is_verified' => true,
+            'is_verified' => $isVerified ?? ResidenceMembership::isVerified((int) $user->id),
         ];
     }
 
-    protected function nominationArray(ElectionNomination $nomination): array
+    /** @param array<int, bool>|null $verifiedMap preloaded nominee verification */
+    protected function nominationArray(ElectionNomination $nomination, ?array $verifiedMap = null): array
     {
         $nominee = $nomination->nominee;
         $nominator = $nomination->nominator;
@@ -120,7 +145,10 @@ trait ElectionApiHelper
         return [
             'id' => (int) $nomination->id,
             'election_id' => (int) $nomination->election_id,
-            'nominee' => $nominee ? $this->nomineeArray($nominee) : null,
+            'nominee' => $nominee ? $this->nomineeArray(
+                $nominee,
+                $verifiedMap !== null ? (bool) ($verifiedMap[(int) $nominee->id] ?? false) : null
+            ) : null,
             'nominator' => $nominator ? [
                 'id' => (int) $nominator->id,
                 'username' => $nominator->username,
@@ -131,7 +159,7 @@ trait ElectionApiHelper
         ];
     }
 
-    protected function dateStr($value): ?string
+    protected function dateStr(mixed $value): ?string
     {
         if ($value === null || $value === '') {
             return null;
@@ -144,7 +172,7 @@ trait ElectionApiHelper
         return substr((string) $value, 0, 19);
     }
 
-    protected function electionArray(Election $election, bool $withNominations = false): array
+    protected function electionArray(Election $election, bool $withNominations = false, ?User $actor = null): array
     {
         $out = [
             'id' => (int) $election->id,
@@ -161,31 +189,48 @@ trait ElectionApiHelper
             'result_discussion_id' => $election->result_discussion_id !== null ? (int) $election->result_discussion_id : null,
             'created_by' => (int) $election->created_by,
             'created_at' => $election->created_at ? $election->created_at->toDateTimeString() : null,
+            'candidate_count' => $election->candidates()->count(),
         ];
 
+        if ($actor !== null) {
+            $out = array_merge($out, $this->actorFlags($actor));
+        }
+
         if ($withNominations) {
-            $out['nominations'] = $election->nominations()->with(['nominee', 'nominator'])->get()
-                ->map(function (ElectionNomination $n) { return $this->nominationArray($n); })->all();
-            $out['candidate_count'] = $election->candidates()->count();
+            $nominations = $election->nominations()->with(['nominee', 'nominator'])->get();
+            $verifiedMap = ResidenceMembership::verifiedMap(
+                $nominations->pluck('nominee_id')->all()
+            );
+
+            $out['nominations'] = $nominations
+                ->map(function (ElectionNomination $n) use ($verifiedMap) {
+                    return $this->nominationArray($n, $verifiedMap);
+                })->all();
 
             if ($election->poll_id) {
-                $out['vote_counts'] = $this->voteCounts($election);
+                // Live counts stay hidden until publication: non-admins
+                // get null during the voting phase (even after the poll
+                // deadline, until publish), admins may see them.
+                $countsVisible = $election->status === Election::STATUS_ENDED
+                    || ($actor !== null && $actor->isAdmin());
+
+                $out['vote_counts'] = $countsVisible ? $this->voteCounts($election) : null;
+                $out['vote_counts_hidden'] = ! $countsVisible;
             }
 
             if ($election->result_data) {
                 $decoded = json_decode((string) $election->result_data, true);
                 $out['result'] = is_array($decoded) ? $decoded : null;
             }
-        } else {
-            $out['candidate_count'] = $election->candidates()->count();
         }
 
         return $out;
     }
 
     /**
-     * Live vote counts per nominee id, from the poll's votes mapped back
+     * Vote counts per nominee id, from the poll's votes mapped back
      * through the stored option map. Candidates with no votes read as 0.
+     * Callers are responsible for the hide-until-published rule above.
      */
     protected function voteCounts(Election $election): array
     {
@@ -209,7 +254,7 @@ trait ElectionApiHelper
             $counts[(int) $nom->nominee_id] = 0;
         }
 
-        if ($election->poll_id) {
+        if ($election->poll_id && class_exists(\FoF\Polls\PollVote::class)) {
             $rows = \FoF\Polls\PollVote::where('poll_id', (int) $election->poll_id)
                 ->selectRaw('option_id, COUNT(*) AS c')->groupBy('option_id')->get();
 

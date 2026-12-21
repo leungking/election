@@ -6,8 +6,11 @@ import { extend } from 'flarum/common/extend';
 
 // Committee election pages: /elections (list) + /elections/:id (detail).
 // Stages: nomination -> publicity -> voting -> ended. Progression is a
-// button press by admin / group 7, never a cron. Candidates show nickname
-// + verified badge only — no house data ever leaves the server here.
+// button press by admin / committee managers, never a cron. Candidates
+// show nickname + verified badge only — no house data ever leaves the
+// server here. Manager/resident status comes from server-computed
+// can_manage / is_resident flags in the API payload; no group IDs are
+// hardcoded in the frontend.
 
 const m = (window as any).m;
 
@@ -66,27 +69,18 @@ function toISO(local: string): string | null {
   return isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function currentUserGroupIds(): string[] {
-  const user = (app as any).session.user;
-  if (!user) return [];
-  try {
-    return (user.groups() || []).map((g: any) => String(g.id()));
-  } catch (e) {
-    return [];
+// Confirmation via Flarum 2.1 app.confirm() when available, falling
+// back to window.confirm on older cores. Resolves true to proceed.
+function confirmAction(message: string): Promise<boolean> {
+  const a: any = app as any;
+  if (a && typeof a.confirm === 'function') {
+    try {
+      const r = a.confirm(message);
+      if (r && typeof r.then === 'function') return r.then((v: any) => v !== false, () => false);
+      return Promise.resolve(!!r);
+    } catch (e) {}
   }
-}
-
-function isManager(): boolean {
-  const user = (app as any).session.user;
-  if (!user) return false;
-  try {
-    if (user.isAdmin()) return true;
-  } catch (e) {}
-  return currentUserGroupIds().indexOf('7') >= 0;
-}
-
-function isResident(): boolean {
-  return currentUserGroupIds().indexOf('6') >= 0;
+  return Promise.resolve(window.confirm(message));
 }
 
 function statusLabel(status: string): string {
@@ -101,6 +95,7 @@ function statusLabel(status: string): string {
 
 class ElectionsPage extends Component {
   elections: any[] = [];
+  canManage = false;
   loading = true;
   error: string | null = null;
   notice: string | null = null;
@@ -119,6 +114,7 @@ class ElectionsPage extends Component {
     req('GET', '/api/hooey/elections').then(
       (res: any) => {
         this.elections = res.data || [];
+        this.canManage = !!(res.meta && res.meta.can_manage);
         this.loading = false;
         m.redraw();
       },
@@ -173,7 +169,7 @@ class ElectionsPage extends Component {
     return m('div.container', [
       m('h2', '业委会选举'),
       this.notice ? m('div.Alert.Alert--success', this.notice) : null,
-      isManager()
+      this.canManage
         ? m('div', { style: CARD_STYLE }, [
             m('button.Button.Button--primary', { onclick: () => { this.formOpen = !this.formOpen; } }, this.formOpen ? '收起新建选举' : '新建选举'),
             this.formOpen
@@ -254,8 +250,14 @@ class ElectionPage extends Component {
     );
   }
 
-  doAction(url: string, body: any, key: string, okMsg: string) {
+  doAction(url: string, body: any, key: string, okMsg: string, confirmMsg?: string) {
     if (this.actionBusy) return;
+    if (confirmMsg) {
+      confirmAction(confirmMsg).then((ok: boolean) => {
+        if (ok) this.doAction(url, body, key, okMsg);
+      });
+      return;
+    }
     this.actionBusy = key;
     this.actionError = null;
     req('POST', url, body || {}).then(
@@ -346,7 +348,7 @@ class ElectionPage extends Component {
   }
 
   removeCandidate(nid: number) {
-    this.doAction('/api/hooey/elections/' + this.electionId() + '/nominations/' + nid + '/remove', {}, 'remove', '候选人已移除（记录保留）。');
+    this.doAction('/api/hooey/elections/' + this.electionId() + '/nominations/' + nid + '/remove', {}, 'remove', '候选人已移除（记录保留）。', '确定移除该候选人吗？移除记录会保留公示。');
   }
 
   view() {
@@ -360,13 +362,16 @@ class ElectionPage extends Component {
     }
 
     const el = this.election;
-    const manager = isManager();
-    const resident = isResident();
+    const manager = !!el.can_manage;
+    const resident = !!el.is_resident;
     const nominations = el.nominations || [];
-    const counts = el.vote_counts || {};
+    // vote_counts is null while voting (hidden until publication,
+    // except for admins) — never render live counts then.
+    const counts = el.vote_counts || null;
     const result = el.result || null;
 
     const nomineeVotes = (nomineeId: number) => {
+      if (!counts) return null;
       const v = counts[nomineeId] !== undefined ? counts[nomineeId] : counts[String(nomineeId)];
       return v === undefined ? 0 : v;
     };
@@ -386,7 +391,7 @@ class ElectionPage extends Component {
         ? m('div', { style: { margin: '12px 0' } }, [
             m('button.Button.Button--primary', {
               disabled: !!this.actionBusy,
-              onclick: () => this.doAction('/api/hooey/elections/' + this.electionId() + '/advance', {}, 'advance', '已推进到公示期。'),
+              onclick: () => this.doAction('/api/hooey/elections/' + this.electionId() + '/advance', { from_status: 'nomination' }, 'advance', '已推进到公示期。', '确定结束提名、进入公示期吗？'),
             }, this.actionBusy === 'advance' ? '推进中…' : '推进到公示'),
           ])
         : null,
@@ -394,7 +399,7 @@ class ElectionPage extends Component {
         ? m('div', { style: { margin: '12px 0' } }, [
             m('button.Button.Button--primary', {
               disabled: !!this.actionBusy,
-              onclick: () => this.doAction('/api/hooey/elections/' + this.electionId() + '/advance', {}, 'advance', '投票帖已生成，进入投票期。'),
+              onclick: () => this.doAction('/api/hooey/elections/' + this.electionId() + '/advance', { from_status: 'publicity' }, 'advance', '投票帖已生成，进入投票期。', '确定开始投票吗？投票帖将生成，候选人名单随即锁定。'),
             }, this.actionBusy === 'advance' ? '生成中…' : '开始投票'),
           ])
         : null,
@@ -402,12 +407,12 @@ class ElectionPage extends Component {
         ? m('div', { style: { margin: '12px 0' } }, [
             m('button.Button.Button--primary', {
               disabled: !!this.actionBusy,
-              onclick: () => this.doAction('/api/hooey/elections/' + this.electionId() + '/publish', {}, 'publish', '结果已公示。'),
+              onclick: () => this.doAction('/api/hooey/elections/' + this.electionId() + '/publish', {}, 'publish', '结果已公示。', '确定公布结果吗？公布后将同步业委会成员组。'),
             }, this.actionBusy === 'publish' ? '公示中…' : '公布结果'),
           ])
         : null,
 
-      // Nomination form (group 6 only, nomination stage)
+      // Nomination form (residents only, nomination stage)
       el.status === 'nomination' && resident
         ? m('div', { style: CARD_STYLE }, [
             m('h3', '提名候选人'),
@@ -475,10 +480,10 @@ class ElectionPage extends Component {
           : nominations.map((n: any) =>
               m('div', { style: { borderBottom: '1px solid #f1f5f9', padding: '8px 0' } }, [
                 m('span', { style: { fontWeight: 'bold', fontSize: '16px' } }, n.nominee ? n.nominee.nickname : '—'),
-                n.nominee ? m('span', { style: BADGE_VERIFIED }, '已认证') : null,
+                n.nominee ? m('span', { style: n.nominee.is_verified ? BADGE_VERIFIED : { ...BADGE_VERIFIED, backgroundColor: '#94a3b8' } }, n.nominee.is_verified ? '已认证' : '未认证') : null,
                 m('span', { style: { marginLeft: '8px', color: '#64748b' } }, n.status === 'removed' ? '已移除' : '候选人'),
                 m('div', { style: { color: '#64748b', fontSize: '14px' } }, `提名人：${n.nominator ? n.nominator.nickname : '—'} · 提名于 ${fmtUTC(n.created_at)}`),
-                (el.status === 'voting' || el.status === 'ended') && n.status === 'candidate'
+                counts && n.status === 'candidate' && n.nominee
                   ? m('div', `得票：${nomineeVotes(n.nominee.id)} 票`)
                   : null,
                 manager && el.status === 'publicity' && n.status === 'candidate'
@@ -497,7 +502,7 @@ class ElectionPage extends Component {
       el.status === 'voting' && el.discussion_id
         ? m('div', { style: CARD_STYLE }, [
             m('h3', '投票'),
-            m('p', '业委会投票仅认证住户可投，每人限投 1 票，截止前可改投。'),
+            m('p', `业委会投票仅认证住户可投，每户限投一轮，最多选 ${Math.min(el.seat_count, el.candidate_count || el.seat_count)} 名，截止前可改投。投票期间不显示实时票数。`),
             m(LinkButton, { href: '/d/' + el.discussion_id }, '前往投票帖 →'),
           ])
         : null,
@@ -510,6 +515,9 @@ class ElectionPage extends Component {
             m('ul', (result.winners || []).map((w: any) => m('li', `${w.name}（${w.votes} 票）`))),
             m('div', '全部候选人得票：'),
             m('ul', (result.ranked || []).map((r: any, i: number) => m('li', `第 ${i + 1} 名：${r.name}（${r.votes} 票）`))),
+            result.turnout && result.turnout.voter_households !== null && result.turnout.voter_households !== undefined
+              ? m('p', `参与情况：${result.turnout.voter_households} 户参与` + (result.turnout.verified_households ? `，认证户数 ${result.turnout.verified_households} 户，参与率 ${result.turnout.turnout_percent}%` : '') + '。')
+              : null,
             result.tie_at_cutoff ? m('p', '说明：第 ' + el.seat_count + ' 名出现平票，按最早提名者优先确定当选。') : null,
             el.result_discussion_id ? m('div', [m(LinkButton, { href: '/d/' + el.result_discussion_id }, '查看结果公示帖 →')]) : null,
           ])
