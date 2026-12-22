@@ -18,19 +18,19 @@ const INPUT_STYLE: Record<string, string> = {
   width: '100%',
   boxSizing: 'border-box',
   fontSize: '16px',
-  color: '#111827',
-  backgroundColor: '#ffffff',
-  border: '1px solid #cbd5e1',
+  color: 'var(--text-color)',
+  backgroundColor: 'var(--body-bg)',
+  border: '1px solid color-mix(in srgb, var(--muted-color) 35%, transparent)',
   borderRadius: '6px',
   padding: '10px 12px',
 };
 
 const CARD_STYLE: Record<string, string> = {
-  border: '1px solid #e2e8f0',
+  border: '1px solid color-mix(in srgb, var(--muted-color) 35%, transparent)',
   borderRadius: '8px',
   padding: '12px',
   marginBottom: '12px',
-  backgroundColor: '#ffffff',
+  backgroundColor: 'var(--body-bg)',
 };
 
 const BADGE_VERIFIED: Record<string, string> = {
@@ -430,7 +430,7 @@ class ElectionPage extends Component {
                   ? m('div', { style: { marginTop: '4px' } }, ['已选：', this.selectedNominee.name])
                   : null,
                 this.nomineeResults.length
-                  ? m('ul', { style: { listStyle: 'none', padding: 0, margin: '4px 0 0', border: '1px solid #ddd', maxHeight: '200px', overflow: 'auto' } },
+                  ? m('ul', { style: { listStyle: 'none', padding: 0, margin: '4px 0 0', border: '1px solid color-mix(in srgb, var(--muted-color) 35%, transparent)', maxHeight: '200px', overflow: 'auto' } },
                       this.nomineeResults.map((u: any) =>
                         m('li', {
                           style: { padding: '6px 8px', cursor: 'pointer' },
@@ -478,11 +478,11 @@ class ElectionPage extends Component {
         nominations.length === 0
           ? m('p', '暂无提名。')
           : nominations.map((n: any) =>
-              m('div', { style: { borderBottom: '1px solid #f1f5f9', padding: '8px 0' } }, [
+              m('div', { style: { borderBottom: '1px solid color-mix(in srgb, var(--muted-color) 35%, transparent)', padding: '8px 0' } }, [
                 m('span', { style: { fontWeight: 'bold', fontSize: '16px' } }, n.nominee ? n.nominee.nickname : '—'),
                 n.nominee ? m('span', { style: n.nominee.is_verified ? BADGE_VERIFIED : { ...BADGE_VERIFIED, backgroundColor: '#94a3b8' } }, n.nominee.is_verified ? '已认证' : '未认证') : null,
-                m('span', { style: { marginLeft: '8px', color: '#64748b' } }, n.status === 'removed' ? '已移除' : '候选人'),
-                m('div', { style: { color: '#64748b', fontSize: '14px' } }, `提名人：${n.nominator ? n.nominator.nickname : '—'} · 提名于 ${fmtUTC(n.created_at)}`),
+                m('span', { style: { marginLeft: '8px', color: 'var(--muted-color)' } }, n.status === 'removed' ? '已移除' : '候选人'),
+                m('div', { style: { color: 'var(--muted-color)', fontSize: '14px' } }, `提名人：${n.nominator ? n.nominator.nickname : '—'} · 提名于 ${fmtUTC(n.created_at)}`),
                 counts && n.status === 'candidate' && n.nominee
                   ? m('div', `得票：${nomineeVotes(n.nominee.id)} 票`)
                   : null,
