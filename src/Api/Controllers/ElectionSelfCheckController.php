@@ -23,7 +23,7 @@ class ElectionSelfCheckController implements RequestHandlerInterface
     {
         $actor = RequestUtil::getActor($request);
 
-        if ($actor->isGuest() || ! $actor->isAdmin()) {
+        if (! ElectionConfig::isActiveUser($actor) || ! $actor->isAdmin()) {
             throw new PermissionDeniedException();
         }
 

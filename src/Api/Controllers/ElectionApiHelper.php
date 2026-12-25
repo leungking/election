@@ -28,7 +28,9 @@ trait ElectionApiHelper
     {
         $actor = RequestUtil::getActor($request);
 
-        if ($actor->isGuest()) {
+        // Every election endpoint requires an active account
+        // (email confirmed, not suspended), admins included.
+        if (! ElectionConfig::isActiveUser($actor)) {
             throw new PermissionDeniedException();
         }
 
@@ -116,9 +118,10 @@ trait ElectionApiHelper
 
     protected function displayName(User $user): string
     {
-        $nick = $user->getAttribute('nickname');
+        $nick = trim((string) ($user->getAttribute('nickname') ?? ''));
 
-        return ($nick !== null && $nick !== '') ? (string) $nick : $user->username;
+        // Never fall back to the random backend username.
+        return $nick !== '' ? $nick : '新邻居';
     }
 
     /**
@@ -130,7 +133,6 @@ trait ElectionApiHelper
     {
         return [
             'id' => (int) $user->id,
-            'username' => $user->username,
             'nickname' => $this->displayName($user),
             'is_verified' => $isVerified ?? ResidenceMembership::isVerified((int) $user->id),
         ];
@@ -151,7 +153,6 @@ trait ElectionApiHelper
             ) : null,
             'nominator' => $nominator ? [
                 'id' => (int) $nominator->id,
-                'username' => $nominator->username,
                 'nickname' => $this->displayName($nominator),
             ] : null,
             'status' => $nomination->status,
@@ -229,8 +230,9 @@ trait ElectionApiHelper
 
     /**
      * Vote counts per nominee id, from the poll's votes mapped back
-     * through the stored option map. Candidates with no votes read as 0.
-     * Callers are responsible for the hide-until-published rule above.
+     * through the stored option map and deduplicated by household
+     * (see below). Candidates with no votes read as 0. Callers are
+     * responsible for the hide-until-published rule above.
      */
     protected function voteCounts(Election $election): array
     {
@@ -255,14 +257,51 @@ trait ElectionApiHelper
         }
 
         if ($election->poll_id && class_exists(\FoF\Polls\PollVote::class)) {
-            $rows = \FoF\Polls\PollVote::where('poll_id', (int) $election->poll_id)
-                ->selectRaw('option_id, COUNT(*) AS c')->groupBy('option_id')->get();
+            // One-house-one-vote accounting: voters are taken in
+            // cast order; the first voter of a household counts,
+            // later voters from an already-counted household are
+            // excluded entirely, as are voters with no residence
+            // membership at all (they were never eligible, admin
+            // included). Membership expiry after voting does not
+            // erase a household (status must still be active).
+            // When the membership table is undetectable there is
+            // nothing to dedupe against and raw counts stand.
+            $votes = \FoF\Polls\PollVote::where('poll_id', (int) $election->poll_id)
+                ->orderBy('id')
+                ->get(['user_id', 'option_id']);
 
-            foreach ($rows as $row) {
-                $nomineeId = $optionToNominee[(int) $row->option_id] ?? null;
+            $optionsByUser = [];
+            foreach ($votes as $vote) {
+                $optionsByUser[(int) $vote->user_id][] = (int) $vote->option_id;
+            }
 
-                if ($nomineeId !== null) {
-                    $counts[$nomineeId] = (int) $row->c;
+            if (ResidenceMembership::table() !== null) {
+                $memberships = ResidenceMembership::membershipMap(
+                    array_keys($optionsByUser),
+                    true
+                );
+                $claimedResidences = [];
+
+                foreach (array_keys($optionsByUser) as $userId) {
+                    $residenceIds = $memberships[$userId] ?? [];
+
+                    if ($residenceIds === []
+                        || array_intersect($residenceIds, $claimedResidences) !== []) {
+                        unset($optionsByUser[$userId]);
+                        continue;
+                    }
+
+                    $claimedResidences = array_merge($claimedResidences, $residenceIds);
+                }
+            }
+
+            foreach ($optionsByUser as $optionIds) {
+                foreach ($optionIds as $optionId) {
+                    $nomineeId = $optionToNominee[$optionId] ?? null;
+
+                    if ($nomineeId !== null && isset($counts[$nomineeId])) {
+                        $counts[$nomineeId]++;
+                    }
                 }
             }
         }

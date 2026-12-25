@@ -312,7 +312,13 @@ class ElectionActionController implements RequestHandlerInterface
 
         if ($turnout['duplicate_households'] > 0) {
             $content .= '<p>说明：检测到 '.$turnout['duplicate_households']
-                .' 户有多名成员投票（可能为同时投票），参与户数已按户去重，得票数按实际票数计。</p>';
+                .' 户有多名成员投票（可能为同时投票），参与户数与得票均已按户去重'
+                .'（同户只计最早投票成员的一轮）。</p>';
+        }
+
+        if ($turnout['unverified_voters'] > 0) {
+            $content .= '<p>说明：另有 '.$turnout['unverified_voters']
+                .' 名投票者无有效房屋认证，其票未计入得票。</p>';
         }
 
         $content .= '<p>计票规则：每户限投一轮，每轮最多选 '.max(1, min((int) $election->seat_count, count($candidates)))

@@ -7,6 +7,7 @@ use Flarum\User\User;
 use FoF\Polls\Poll;
 use FoF\Polls\PollVote;
 use Hooey\Election\Election;
+use Hooey\Election\ElectionConfig;
 use Hooey\Election\ResidenceMembership;
 
 /**
@@ -28,15 +29,24 @@ use Hooey\Election\ResidenceMembership;
  *   author. Election polls are created with hide_votes=true AND this
  *   policy denies seeVoteCount/seeVoters to every non-admin until the
  *   election is published (status=ended), closing the author exemption
- *   for committee managers who started the vote.
+ *   for committee managers who started the vote. Admins keep live
+ *   count visibility; that is the only admin exemption left.
  *
- * One-house-one-vote: if another active member of any residence the
- * actor belongs to has already voted in this poll, the actor is denied.
+ * One-house-one-vote, same rules for admins: the actor must be an
+ * active account (email confirmed, not suspended) holding an active
+ * (not revoked, not expired) residence membership, and no other
+ * member of any of the actor's households may have voted already.
  * The actor's own existing vote never blocks them (change-vote stays
- * possible). Known limit: FoF's handler does not lock the poll row, so
- * two household members voting in the same instant can both pass this
- * check; publish() detects and reports duplicate households instead of
- * silently counting them twice in turnout.
+ * possible while their membership is active).
+ *
+ * Concurrency: before the household check, a MySQL/MariaDB named
+ * lock per (poll, residence) is taken with GET_LOCK and held for
+ * the rest of the request (released when the DB connection closes
+ * at request end; the connection is not persistent). A household
+ * member voting at the same instant waits on the lock, then
+ * re-checks and sees the first vote, so two members cannot both
+ * slip through. Publish-time counting additionally deduplicates
+ * by household as a backstop.
  */
 class ElectionPollPolicy extends AbstractPolicy
 {
@@ -77,12 +87,33 @@ class ElectionPollPolicy extends AbstractPolicy
 
     public function vote(User $actor, Poll $poll): ?string
     {
-        if ($actor->isGuest() || $actor->isAdmin()) {
+        if ($this->electionStatus($poll) === null) {
+            return null; // not an election poll: FoF rules only
+        }
+
+        if (! ElectionConfig::isActiveUser($actor)) {
+            return $this->deny();
+        }
+
+        // Eligibility is an active residence membership, for admins
+        // too. When the membership table cannot be detected at all,
+        // fall back to the resident-group rule instead of locking
+        // every voter out (the self-check warns about that state).
+        $residenceIds = ResidenceMembership::residenceIdsForUser((int) $actor->id);
+
+        if ($residenceIds === []) {
+            if (ResidenceMembership::table() !== null
+                || ! ElectionConfig::isResident($actor)) {
+                return $this->deny();
+            }
+
             return null;
         }
 
-        if ($this->electionStatus($poll) === null) {
-            return null;
+        // Serialize household members for the rest of this request,
+        // then check below with the first voter's row visible.
+        if (! $this->acquireHouseholdLocks((int) $poll->id, $residenceIds)) {
+            return $this->deny();
         }
 
         // Own vote already cast: changing it must stay possible.
@@ -94,7 +125,9 @@ class ElectionPollPolicy extends AbstractPolicy
             return null;
         }
 
-        $coMembers = ResidenceMembership::coMemberIds((int) $actor->id);
+        // Co-members whose membership expired after they voted still
+        // represent the household.
+        $coMembers = ResidenceMembership::coMemberIds((int) $actor->id, true);
 
         if ($coMembers === []) {
             return null;
@@ -105,5 +138,45 @@ class ElectionPollPolicy extends AbstractPolicy
             ->exists();
 
         return $householdAlreadyVoted ? $this->deny() : null;
+    }
+
+    /**
+     * Take GET_LOCK for each household (sorted, so multi-household
+     * members cannot deadlock each other). Locks are intentionally
+     * not released here: they must cover FoF's vote write later in
+     * the same request, and MySQL releases them when the request's
+     * DB connection closes. Re-acquiring the same lock in one
+     * request (canVote serialization) is re-entrant in MariaDB.
+     *
+     * @param int[] $residenceIds
+     */
+    private function acquireHouseholdLocks(int $pollId, array $residenceIds): bool
+    {
+        try {
+            $connection = Election::query()->getConnection();
+
+            if ($connection->getDriverName() !== 'mysql') {
+                return true; // named locks are MySQL/MariaDB only
+            }
+
+            sort($residenceIds);
+
+            foreach ($residenceIds as $residenceId) {
+                $row = $connection->selectOne(
+                    'SELECT GET_LOCK(?, 2) AS locked',
+                    ['hooey-election-vote-'.$pollId.'-'.$residenceId]
+                );
+
+                if (! $row || (int) $row->locked !== 1) {
+                    return false;
+                }
+            }
+
+            return true;
+        } catch (\Throwable $e) {
+            // Fail closed on the production driver: a vote that
+            // cannot be serialized must not race the household.
+            return false;
+        }
     }
 }

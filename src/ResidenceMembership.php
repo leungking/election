@@ -44,6 +44,7 @@ class ResidenceMembership
     private static ?string $residenceColumn = null;
     private static bool $hasStatus = false;
     private static bool $hasDeletedAt = false;
+    private static bool $hasExpiresAt = false;
 
     public static function resetCache(): void
     {
@@ -52,6 +53,7 @@ class ResidenceMembership
         self::$residenceColumn = null;
         self::$hasStatus = false;
         self::$hasDeletedAt = false;
+        self::$hasExpiresAt = false;
     }
 
     private static function connection(): ConnectionInterface
@@ -96,6 +98,7 @@ class ResidenceMembership
                         self::$residenceColumn = $column;
                         self::$hasStatus = $schema->hasColumn($candidate, 'status');
                         self::$hasDeletedAt = $schema->hasColumn($candidate, 'deleted_at');
+                        self::$hasExpiresAt = $schema->hasColumn($candidate, 'expires_at');
 
                         return;
                     }
@@ -106,8 +109,15 @@ class ResidenceMembership
         }
     }
 
-    /** Base query over active memberships, or null when unavailable. */
-    private static function query(): ?\Illuminate\Database\Query\Builder
+    /**
+     * Base query over active memberships, or null when unavailable.
+     * Active means status='active' (when the column exists), not
+     * soft-deleted, and not past expires_at (when that column
+     * exists): an expired tenant membership confers no eligibility.
+     * $ignoreExpiry is only for accounting votes already cast
+     * (household dedupe at publish time), never for eligibility.
+     */
+    private static function query(bool $ignoreExpiry = false): ?\Illuminate\Database\Query\Builder
     {
         self::detect();
 
@@ -125,7 +135,44 @@ class ResidenceMembership
             $query->whereNull('deleted_at');
         }
 
+        if (self::$hasExpiresAt && ! $ignoreExpiry) {
+            $query->where(function ($q) {
+                $q->whereNull('expires_at')
+                    ->orWhere('expires_at', '>', date('Y-m-d H:i:s'));
+            });
+        }
+
         return $query;
+    }
+
+    /**
+     * @param int[] $userIds
+     * @return array<int, int[]> user_id => residence ids (status
+     *         active; expiry ignored only when $ignoreExpiry)
+     */
+    public static function membershipMap(array $userIds, bool $ignoreExpiry = false): array
+    {
+        $userIds = array_values(array_unique(array_map('intval', $userIds)));
+        $map = array_fill_keys($userIds, []);
+        $query = self::query($ignoreExpiry);
+
+        if ($query === null || $userIds === []) {
+            return $map;
+        }
+
+        $rows = $query->whereIn('user_id', $userIds)
+            ->select(['user_id', self::$residenceColumn.' as residence_id'])
+            ->get();
+
+        foreach ($rows as $row) {
+            $map[(int) $row->user_id][] = (int) $row->residence_id;
+        }
+
+        foreach ($map as $userId => $residenceIds) {
+            $map[$userId] = array_values(array_unique($residenceIds));
+        }
+
+        return $map;
     }
 
     public static function isVerified(int $userId): bool
@@ -169,11 +216,16 @@ class ResidenceMembership
             ->pluck(self::$residenceColumn)->all());
     }
 
-    /** @return int[] other user ids sharing an active residence with $userId */
-    public static function coMemberIds(int $userId): array
+    /**
+     * @return int[] other user ids sharing a residence with $userId.
+     * With $ignoreExpiry, co-members whose membership has since
+     * expired still count (their already-cast vote still represents
+     * the household).
+     */
+    public static function coMemberIds(int $userId, bool $ignoreExpiry = false): array
     {
         $residenceIds = self::residenceIdsForUser($userId);
-        $query = self::query();
+        $query = self::query($ignoreExpiry);
 
         if ($query === null || $residenceIds === []) {
             return [];
@@ -207,7 +259,7 @@ class ResidenceMembership
     public static function householdTurnout(array $voterIds): array
     {
         $voterIds = array_values(array_unique(array_map('intval', $voterIds)));
-        $query = self::query();
+        $query = self::query(true); // votes already cast: expiry after voting does not erase the household
 
         if ($query === null) {
             return [

@@ -28,6 +28,39 @@ use Flarum\User\User;
  */
 class ElectionConfig
 {
+    /** Admin / Guest: never a resident or committee group. */
+    public const UNSAFE_GROUP_IDS = [1, 2];
+
+    public static function isUnsafeGroupId(?int $groupId): bool
+    {
+        return $groupId !== null && in_array($groupId, self::UNSAFE_GROUP_IDS, true);
+    }
+
+    /**
+     * Active account: logged in, email confirmed, not suspended
+     * (suspended_until only exists with flarum/suspend installed).
+     */
+    public static function isActiveUser(User $actor): bool
+    {
+        if ($actor->isGuest() || ! (bool) $actor->getAttribute('is_email_confirmed')) {
+            return false;
+        }
+
+        $suspendedUntil = $actor->getAttribute('suspended_until');
+
+        if ($suspendedUntil !== null && $suspendedUntil !== '') {
+            $until = $suspendedUntil instanceof \DateTimeInterface
+                ? $suspendedUntil->getTimestamp()
+                : strtotime((string) $suspendedUntil);
+
+            if ($until !== false && $until > time()) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /** @var array<string, mixed>|null per-request cache */
     private static ?array $cache = null;
 
@@ -88,7 +121,11 @@ class ElectionConfig
             ->orderBy('id')
             ->first();
 
-        return $group ? (int) $group->id : null;
+        if (! $group || self::isUnsafeGroupId((int) $group->id)) {
+            return null;
+        }
+
+        return (int) $group->id;
     }
 
     public static function residentGroupName(): string
@@ -106,7 +143,10 @@ class ElectionConfig
         return self::cached('resident_group_id', function (): ?int {
             $override = (int) self::setting('resident_group_id', 0);
 
-            if ($override > 0) {
+            // Admin/Guest overrides are rejected outright (and
+            // reported by the self-check); resolution then falls
+            // back to the configured group name.
+            if ($override > 0 && ! self::isUnsafeGroupId($override)) {
                 return Group::where('id', $override)->exists() ? $override : null;
             }
 
@@ -119,7 +159,10 @@ class ElectionConfig
         return self::cached('committee_group_id', function (): ?int {
             $override = (int) self::setting('committee_group_id', 0);
 
-            if ($override > 0) {
+            // Admin/Guest overrides are rejected outright (and
+            // reported by the self-check); resolution then falls
+            // back to the configured group name.
+            if ($override > 0 && ! self::isUnsafeGroupId($override)) {
                 return Group::where('id', $override)->exists() ? $override : null;
             }
 
@@ -151,6 +194,10 @@ class ElectionConfig
 
     public static function isManager(User $actor): bool
     {
+        if (! self::isActiveUser($actor)) {
+            return false;
+        }
+
         if ($actor->isAdmin()) {
             return true;
         }
@@ -161,23 +208,27 @@ class ElectionConfig
     }
 
     /**
-     * Resident = in the resolved resident group, or (when the membership
-     * table is detectable) holding an active residence membership. The
-     * membership path keeps eligibility working if group sync lags.
+     * Resident = active account holding an active (not revoked, not
+     * expired) residence membership. Group membership alone is NOT
+     * enough when the membership table is detectable: a resident
+     * whose certification expired or was revoked keeps the group
+     * until sync runs, and must not nominate or vote meanwhile.
+     * Only when no membership table can be detected does the
+     * resolved resident group decide (self-check warns then).
      */
     public static function isResident(User $actor): bool
     {
-        if ($actor->isGuest()) {
+        if (! self::isActiveUser($actor)) {
             return false;
+        }
+
+        if (ResidenceMembership::table() !== null) {
+            return ResidenceMembership::isVerified((int) $actor->id);
         }
 
         $groupId = self::residentGroupId();
 
-        if ($groupId !== null && in_array($groupId, self::actorGroupIds($actor), true)) {
-            return true;
-        }
-
-        return ResidenceMembership::isVerified((int) $actor->id);
+        return $groupId !== null && in_array($groupId, self::actorGroupIds($actor), true);
     }
 
     public static function fofPollsPresent(): bool
@@ -210,6 +261,19 @@ class ElectionConfig
 
         if ($tag && ! Permission::where('permission', 'tag'.$tag->id.'.viewForum')->exists()) {
             $warnings[] = '业委会标签没有任何 viewForum 授权：除管理员外无人能打开选举页面，请在标签权限中给认证住户等组授权查看。';
+        }
+
+        foreach (['resident_group_id' => '认证住户组', 'committee_group_id' => '业委会成员组'] as $key => $label) {
+            $configured = (int) self::setting($key, 0);
+            if (self::isUnsafeGroupId($configured)) {
+                $warnings[] = $label.'设置 hooey-election.'.$key.'='.$configured
+                    .' 是 Admin/Guest 组，已拒绝该设置并改按组名解析；请修正后台设置。';
+            }
+        }
+
+        if ($residentGroupId !== null && $residentGroupId === $committeeGroupId) {
+            $warnings[] = '认证住户组与业委会成员组解析为同一组（id='.$residentGroupId
+                .'）：全体认证住户都将能推进选举，请检查组设置。';
         }
 
         if ($residentGroupId === null) {
