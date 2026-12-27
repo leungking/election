@@ -119,8 +119,8 @@ class ElectionsPage extends Component {
   formError: string | null = null;
   form: any = { title: '', seat_count: '5', vote_ends_at: '', nomination_ends_at: '', publicity_ends_at: '' };
 
-  oninit() {
-    super.oninit();
+  oninit(vnode: any) {
+    super.oninit(vnode);
     this.load();
   }
 
@@ -257,8 +257,8 @@ class ElectionPage extends Component {
     }
   }
 
-  oninit() {
-    super.oninit();
+  oninit(vnode: any) {
+    super.oninit(vnode);
     this.load();
   }
 

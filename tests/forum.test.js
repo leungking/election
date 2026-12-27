@@ -23,7 +23,7 @@ async function scenario(routeName, payload, user) {
   const m = mithril;
   m.route.param = () => '1';
   dom.window.m = m;
-  class Component { constructor(vnode) { this.attrs = (vnode && vnode.attrs) || {}; } oninit() {} }
+  class Component { constructor(vnode) { this.attrs = (vnode && vnode.attrs) || {}; } oninit(vnode) { this.attrs = vnode.attrs; } }
   const LinkButton = { view: vnode => m('a', { href: vnode.attrs.href }, vnode.children) };
   class SessionDropdown { items() {} }
   const app = {
