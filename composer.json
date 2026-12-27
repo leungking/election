@@ -12,7 +12,7 @@
         "color": "#ffffff",
         "name": "fas fa-vote-yea"
       },
-      "title": "业委会选举"
+      "title": "lk 业委会选举"
     }
   },
   "license": "MIT",
@@ -25,5 +25,5 @@
     "php": "^8.3"
   },
   "type": "flarum-extension",
-  "version": "1.2.0"
+  "version": "1.2.1"
 }

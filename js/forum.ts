@@ -625,8 +625,8 @@ class ElectionPage extends Component {
   extend((SessionDropdown as any).prototype, 'items', function (this: any, items: any) {
     items.add(
       'elections',
-      m(LinkButton, { icon: 'fas fa-vote-yea', href: (app as any).route('hooey.elections') }, '选举'),
-      50
+      m(LinkButton, { icon: 'fas fa-vote-yea', href: (app as any).route('hooey.elections') }, '我的选举'),
+      88
     );
   });
 });
