@@ -29,6 +29,10 @@ return [
         ->default('hooey-election.committee_group_name', '业委会成员')
         ->default('hooey-election.quorum_percent', 0)
         ->default('hooey-election.residence_membership_table', '')
+        ->default('hooey-election.show_result_shares', 1)
+        ->default('hooey-election.post_result_to_voting_discussion', 1)
+        ->default('hooey-election.result_post_sticky', 1)
+        ->default('hooey-election.result_note', '')
         ->serializeToForum('hooeyElectionCommitteeTagSlug', 'hooey-election.committee_tag_slug', 'strval')
         ->serializeToForum('hooeyElectionQuorumPercent', 'hooey-election.quorum_percent', 'floatval'),
 

@@ -226,6 +226,140 @@ class ElectionService
         return ['met' => true, 'reason' => null];
     }
 
+
+    /**
+     * Add vote shares to a ranked list (pure, unit-tested).
+     *
+     * One house casts one ballot round and may pick several
+     * candidates, so a candidate's votes are the households backing
+     * them: share_percent = votes / participating households. When
+     * the household count is unknown the participating voter count
+     * is the denominator instead (denominator_kind says which).
+     * vote_share_percent = votes / total valid votes, which sums to
+     * 100 across candidates. Zero turnout reads as 0%, never NaN.
+     *
+     * @param array $ranked rows with at least nominee_id/name/votes
+     * @return array{ranked: array, total_votes: int, denominator: ?int, denominator_kind: ?string}
+     */
+    public static function withShares(array $ranked, ?int $participatingHouseholds, ?int $participatingUsers): array
+    {
+        $totalVotes = 0;
+        foreach ($ranked as $row) {
+            $totalVotes += max(0, (int) ($row['votes'] ?? 0));
+        }
+
+        $denominator = null;
+        $kind = null;
+        if ($participatingHouseholds !== null && $participatingHouseholds > 0) {
+            $denominator = $participatingHouseholds;
+            $kind = 'households';
+        } elseif ($participatingUsers !== null && $participatingUsers > 0) {
+            $denominator = $participatingUsers;
+            $kind = 'users';
+        }
+
+        foreach ($ranked as $i => $row) {
+            $votes = max(0, (int) ($row['votes'] ?? 0));
+            $ranked[$i]['votes'] = $votes;
+            $ranked[$i]['share_percent'] = $denominator !== null
+                ? round(min(100.0, $votes * 100.0 / $denominator), 1)
+                : 0.0;
+            $ranked[$i]['vote_share_percent'] = $totalVotes > 0
+                ? round($votes * 100.0 / $totalVotes, 1)
+                : 0.0;
+        }
+
+        return [
+            'ranked' => array_values($ranked),
+            'total_votes' => $totalVotes,
+            'denominator' => $denominator,
+            'denominator_kind' => $kind,
+        ];
+    }
+
+    /**
+     * Backfill shares / totals into a stored result_data array.
+     * Results published before shares existed only carry ranked
+     * votes + turnout; recomputing on read keeps the result page
+     * complete for old elections without touching stored data.
+     * Idempotent: rows that already carry share_percent keep the
+     * values frozen at publication time.
+     */
+    public static function enrichResult(array $result): array
+    {
+        $ranked = is_array($result['ranked'] ?? null) ? $result['ranked'] : [];
+        $turnout = is_array($result['turnout'] ?? null) ? $result['turnout'] : [];
+        $households = isset($turnout['voter_households']) && $turnout['voter_households'] !== null
+            ? (int) $turnout['voter_households'] : null;
+        $users = isset($turnout['voter_users']) ? (int) $turnout['voter_users'] : null;
+
+        $needsShares = false;
+        foreach ($ranked as $row) {
+            if (! isset($row['share_percent']) || ! isset($row['vote_share_percent'])) {
+                $needsShares = true;
+                break;
+            }
+        }
+
+        $shares = self::withShares($ranked, $households, $users);
+
+        if ($needsShares) {
+            $result['ranked'] = $shares['ranked'];
+            $byNominee = [];
+            foreach ($shares['ranked'] as $row) {
+                $byNominee[(int) ($row['nominee_id'] ?? 0)] = $row;
+            }
+            if (is_array($result['winners'] ?? null)) {
+                foreach ($result['winners'] as $i => $winner) {
+                    $full = $byNominee[(int) ($winner['nominee_id'] ?? 0)] ?? null;
+                    if ($full !== null) {
+                        $result['winners'][$i]['share_percent'] = $full['share_percent'];
+                        $result['winners'][$i]['vote_share_percent'] = $full['vote_share_percent'];
+                    }
+                }
+            }
+        }
+
+        $result['total_votes'] = isset($result['total_votes'])
+            ? (int) $result['total_votes'] : $shares['total_votes'];
+        $result['participating_households'] = $households;
+        $result['participating_users'] = $users;
+        $result['share_denominator'] = $shares['denominator'];
+        $result['share_denominator_kind'] = $shares['denominator_kind'];
+
+        return $result;
+    }
+
+    /** Percent for display: 66.7% / 50% (no trailing .0). */
+    public static function formatPercent(mixed $value): string
+    {
+        $v = round((float) $value, 1);
+
+        return (fmod($v, 1.0) === 0.0 ? (string) (int) $v : (string) $v).'%';
+    }
+
+    /**
+     * Append a system reply to an existing discussion (the result
+     * notice inside the voting discussion). Same core-model route
+     * as createDiscussion; the caller runs it inside the publish
+     * transaction so a rollback leaves no orphan reply.
+     */
+    public static function addReply(Discussion $discussion, User $actor, string $htmlContent): CommentPost
+    {
+        $post = new CommentPost();
+        $post->discussion_id = $discussion->id;
+        $post->user_id = $actor->id;
+        $post->content = $htmlContent;
+        $post->created_at = Carbon::now();
+        $post->save();
+
+        $discussion->setLastPost($post);
+        $discussion->refreshCommentCount();
+        $discussion->save();
+
+        return $post;
+    }
+
     /**
      * Sync the resolved committee group to exactly the winner list:
      * grant winners, remove every current member who did not win

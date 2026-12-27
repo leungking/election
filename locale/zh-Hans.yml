@@ -9,6 +9,10 @@ hooey-election:
     committee_group_name: 业委会成员组名称
     quorum_percent: 参与率门槛（%，0 = 关闭）
     residence_membership_table: 房屋成员表名（空 = 自动探测）
+    show_result_shares: 结果公示显示票数占比
+    post_result_to_voting_discussion: 在投票帖内回帖公示结果
+    result_post_sticky: 结果公示帖置顶
+    result_note: 结果公示附加说明（可空）
   status:
     nomination: 提名中
     publicity: 公示中

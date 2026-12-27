@@ -83,6 +83,21 @@ function confirmAction(message: string): Promise<boolean> {
   return Promise.resolve(window.confirm(message));
 }
 
+function fmtPercent(v: any): string {
+  const n = Math.round((Number(v) || 0) * 10) / 10;
+  return (Number.isInteger(n) ? String(n) : String(n)) + '%';
+}
+
+// Share text for one ranked row; '' when shares are switched off in
+// admin settings. share_percent is of participating households (or
+// participating voters when households are unknown), vote share is
+// of total valid votes.
+function shareText(row: any, showShares: boolean, denominatorKind: string | null | undefined): string {
+  if (!showShares || !row || row.share_percent === undefined || row.share_percent === null) return '';
+  const of = denominatorKind === 'users' ? '占参与人数' : '占参与户';
+  return `（${of} ${fmtPercent(row.share_percent)}，占总票 ${fmtPercent(row.vote_share_percent)}）`;
+}
+
 function statusLabel(status: string): string {
   const map: Record<string, string> = {
     nomination: '提名中',
@@ -192,6 +207,20 @@ class ElectionsPage extends Component {
               m('div', { style: { fontWeight: 'bold', fontSize: '16px' } }, el.title),
               m('div', `状态：${statusLabel(el.status)} · 席位：${el.seat_count} 名 · 候选人：${el.candidate_count} 人`),
               m('div', `投票截止：${fmtUTC(el.vote_ends_at)}`),
+              el.status === 'voting'
+                ? m('div', { style: { color: 'var(--muted-color)' } }, '投票进行中，结果未公示（不显示实时票数）。')
+                : null,
+              el.status === 'ended' && el.result_summary
+                ? m('div', [
+                    m('div', '当选：' + (el.result_summary.winners || []).map((w: any) => `${w.name}（${w.votes} 票）` + shareText(w, el.show_result_shares !== false, el.result_summary.participating_households !== null && el.result_summary.participating_households !== undefined ? 'households' : 'users')).join('、')),
+                    m('div', { style: { color: 'var(--muted-color)' } },
+                      (el.result_summary.participating_households !== null && el.result_summary.participating_households !== undefined
+                        ? `参与 ${el.result_summary.participating_households} 户`
+                        : `参与 ${el.result_summary.participating_users || 0} 人`)
+                      + (el.result_summary.turnout_percent !== null && el.result_summary.turnout_percent !== undefined ? ` · 参与率 ${fmtPercent(el.result_summary.turnout_percent)}` : '')
+                      + ` · 总有效票 ${el.result_summary.total_votes || 0} 票`),
+                  ])
+                : null,
               m('div', { style: { marginTop: '8px' } }, [
                 m(LinkButton, { href: '/elections/' + el.id }, '查看详情 →'),
               ]),
@@ -507,20 +536,75 @@ class ElectionPage extends Component {
           ])
         : null,
 
-      // Results
-      el.status === 'ended' && result
+      // Voting in progress: state plainly that no intermediate
+      // result is shown (counts/shares/turnout stay hidden until
+      // publication, per the existing rule; admins excepted in the
+      // candidate list above).
+      el.status === 'voting'
         ? m('div', { style: CARD_STYLE }, [
             m('h3', '结果公示'),
-            m('div', '当选名单：'),
-            m('ul', (result.winners || []).map((w: any) => m('li', `${w.name}（${w.votes} 票）`))),
-            m('div', '全部候选人得票：'),
-            m('ul', (result.ranked || []).map((r: any, i: number) => m('li', `第 ${i + 1} 名：${r.name}（${r.votes} 票）`))),
-            result.turnout && result.turnout.voter_households !== null && result.turnout.voter_households !== undefined
-              ? m('p', `参与情况：${result.turnout.voter_households} 户参与` + (result.turnout.verified_households ? `，认证户数 ${result.turnout.verified_households} 户，参与率 ${result.turnout.turnout_percent}%` : '') + '。')
-              : null,
-            result.tie_at_cutoff ? m('p', '说明：第 ' + el.seat_count + ' 名出现平票，按最早提名者优先确定当选。') : null,
-            el.result_discussion_id ? m('div', [m(LinkButton, { href: '/d/' + el.result_discussion_id }, '查看结果公示帖 →')]) : null,
+            m('p', '投票进行中，结果未公示。投票期间不显示实时票数、占比与参与户数' + (el.is_admin ? '（管理员可在上方候选人名单看实时票数）' : '') + '，截止并公布后在此页、结果公示帖与投票帖内统一公示。'),
           ])
+        : null,
+
+      // Results (published only; result is null before that)
+      el.status === 'ended' && result
+        ? (() => {
+            const showShares = el.show_result_shares !== false;
+            const turnout = result.turnout || {};
+            const households = result.participating_households !== undefined && result.participating_households !== null
+              ? result.participating_households : turnout.voter_households;
+            const winnerIds = (result.winners || []).map((w: any) => w.nominee_id);
+            return m('div', { style: CARD_STYLE }, [
+              m('h3', '结果公示'),
+              m('p',
+                (households !== null && households !== undefined
+                  ? `参与情况：${households} 户参与投票`
+                    + (turnout.verified_households ? `，认证户数 ${turnout.verified_households} 户，参与率 ${fmtPercent(turnout.turnout_percent)}` : '')
+                  : `参与情况：${result.participating_users || turnout.voter_users || 0} 名住户参与投票`)
+                + `；总有效票 ${result.total_votes || 0} 票`
+                + (result.published_at ? `；公布于 ${fmtUTC(result.published_at)}` : '')
+                + '。'),
+              m('div', { style: { fontWeight: 'bold' } }, '当选名单'),
+              m('ul', (result.winners || []).map((w: any) =>
+                m('li', `${w.name}（${w.votes} 票）` + shareText(w, showShares, result.share_denominator_kind)))),
+              m('div', { style: { fontWeight: 'bold' } }, '全部候选人得票'),
+              (result.ranked || []).map((r: any, i: number) =>
+                m('div', { style: { padding: '6px 0', borderBottom: '1px solid color-mix(in srgb, var(--muted-color) 25%, transparent)' } }, [
+                  m('div', [
+                    `第 ${i + 1} 名：${r.name}`,
+                    winnerIds.indexOf(r.nominee_id) >= 0
+                      ? m('span', { style: { ...BADGE_VERIFIED, backgroundColor: '#0f766e' } }, '当选')
+                      : null,
+                    m('span', { style: { marginLeft: '8px' } }, `${r.votes} 票` + shareText(r, showShares, result.share_denominator_kind)),
+                  ]),
+                  showShares
+                    ? m('div', { style: { height: '8px', borderRadius: '4px', marginTop: '4px', backgroundColor: 'color-mix(in srgb, var(--muted-color) 20%, transparent)' } }, [
+                        m('div', {
+                          style: {
+                            height: '8px',
+                            borderRadius: '4px',
+                            width: Math.max(0, Math.min(100, Number(r.share_percent) || 0)) + '%',
+                            backgroundColor: winnerIds.indexOf(r.nominee_id) >= 0 ? '#0f766e' : '#94a3b8',
+                          },
+                        }),
+                      ])
+                    : null,
+                ])),
+              turnout.duplicate_households > 0
+                ? m('p', `说明：${turnout.duplicate_households} 户有多名成员投票，参与户数与得票已按户去重（同户只计最早投票成员的一轮）。`)
+                : null,
+              turnout.unverified_voters > 0
+                ? m('p', `说明：另有 ${turnout.unverified_voters} 名投票者无有效房屋认证，其票未计入得票。`)
+                : null,
+              result.tie_at_cutoff ? m('p', '说明：第 ' + el.seat_count + ' 名出现平票，按最早提名者优先确定当选。') : null,
+              el.result_note ? m('p', el.result_note) : null,
+              m('div', { style: { marginTop: '8px' } }, [
+                el.result_discussion_id ? m(LinkButton, { href: '/d/' + el.result_discussion_id }, '查看结果公示帖 →') : null,
+                el.discussion_id ? m(LinkButton, { href: '/d/' + el.discussion_id }, '查看投票帖 →') : null,
+              ]),
+            ]);
+          })()
         : null,
     ]);
   }

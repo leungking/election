@@ -22,6 +22,10 @@ use Flarum\User\User;
  * - hooey-election.committee_group_name (default 业委会成员)
  * - hooey-election.quorum_percent       (0 = quorum off)
  * - hooey-election.residence_membership_table ('' = auto-detect)
+ * - hooey-election.show_result_shares          (1 = show vote shares)
+ * - hooey-election.post_result_to_voting_discussion (1 = reply in voting post)
+ * - hooey-election.result_post_sticky          (1 = pin the result post)
+ * - hooey-election.result_note                 ('' = extra publicity note)
  *
  * Group lookup matches name_singular OR name_plural, so the group may be
  * created with either field carrying the Chinese name.
@@ -178,6 +182,43 @@ class ElectionConfig
         return max(0.0, min(100.0, $value));
     }
 
+
+    /** Boolean setting stored as 1/0/'true'/'false' by the admin UI. */
+    public static function boolSetting(string $key, bool $default): bool
+    {
+        $value = self::setting($key, $default ? 1 : 0);
+
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        return in_array(strtolower(trim((string) $value)), ['1', 'true', 'yes', 'on'], true);
+    }
+
+    /** Show each candidate's vote share on the result page/post. */
+    public static function showResultShares(): bool
+    {
+        return self::boolSetting('show_result_shares', true);
+    }
+
+    /** Reply with the result summary inside the voting discussion. */
+    public static function postResultToVotingDiscussion(): bool
+    {
+        return self::boolSetting('post_result_to_voting_discussion', true);
+    }
+
+    /** Pin (sticky) the result publicity discussion. */
+    public static function resultPostSticky(): bool
+    {
+        return self::boolSetting('result_post_sticky', true);
+    }
+
+    /** Extra note appended to the result post/page ('' = none). */
+    public static function resultNote(): string
+    {
+        return trim((string) self::setting('result_note', ''));
+    }
+
     /** @return int[] */
     public static function actorGroupIds(User $actor): array
     {
@@ -303,6 +344,10 @@ class ElectionConfig
             'resident_group' => self::groupArray($residentGroupId, self::residentGroupName()),
             'committee_group' => self::groupArray($committeeGroupId, self::committeeGroupName()),
             'quorum_percent' => self::quorumPercent(),
+            'show_result_shares' => self::showResultShares(),
+            'post_result_to_voting_discussion' => self::postResultToVotingDiscussion(),
+            'result_post_sticky' => self::resultPostSticky(),
+            'result_note' => self::resultNote(),
             'residence_membership_table' => $membershipTable,
             'fof_polls_present' => $fofPolls,
             'warnings' => $warnings,

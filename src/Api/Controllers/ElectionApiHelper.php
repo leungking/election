@@ -9,6 +9,7 @@ use Flarum\User\User;
 use Hooey\Election\Election;
 use Hooey\Election\ElectionConfig;
 use Hooey\Election\ElectionNomination;
+use Hooey\Election\ElectionService;
 use Hooey\Election\ResidenceMembership;
 use Illuminate\Support\Arr;
 use Laminas\Diactoros\Response\JsonResponse;
@@ -197,6 +198,39 @@ trait ElectionApiHelper
             $out = array_merge($out, $this->actorFlags($actor));
         }
 
+        // Published-result summary for list + detail. Only an ended
+        // (published) election carries one: while voting this stays
+        // null so no intermediate counts, shares or turnout leak,
+        // even if stale result_data were present.
+        $out['result_summary'] = null;
+        $out['show_result_shares'] = ElectionConfig::showResultShares();
+
+        if ($election->status === Election::STATUS_ENDED && $election->result_data) {
+            $decoded = json_decode((string) $election->result_data, true);
+
+            if (is_array($decoded)) {
+                $result = ElectionService::enrichResult($decoded);
+                $turnout = is_array($result['turnout'] ?? null) ? $result['turnout'] : [];
+                $out['result_summary'] = [
+                    'winners' => array_map(function ($w) {
+                        return [
+                            'nominee_id' => (int) ($w['nominee_id'] ?? 0),
+                            'name' => (string) ($w['name'] ?? ''),
+                            'votes' => (int) ($w['votes'] ?? 0),
+                            'share_percent' => isset($w['share_percent']) ? (float) $w['share_percent'] : null,
+                            'vote_share_percent' => isset($w['vote_share_percent']) ? (float) $w['vote_share_percent'] : null,
+                        ];
+                    }, is_array($result['winners'] ?? null) ? $result['winners'] : []),
+                    'participating_households' => $result['participating_households'],
+                    'participating_users' => $result['participating_users'],
+                    'verified_households' => isset($turnout['verified_households']) ? $turnout['verified_households'] : null,
+                    'turnout_percent' => isset($turnout['turnout_percent']) ? $turnout['turnout_percent'] : null,
+                    'total_votes' => $result['total_votes'],
+                    'published_at' => $result['published_at'] ?? null,
+                ];
+            }
+        }
+
         if ($withNominations) {
             $nominations = $election->nominations()->with(['nominee', 'nominator'])->get();
             $verifiedMap = ResidenceMembership::verifiedMap(
@@ -219,9 +253,19 @@ trait ElectionApiHelper
                 $out['vote_counts_hidden'] = ! $countsVisible;
             }
 
-            if ($election->result_data) {
+            // Full result only after publication. Before that the
+            // key is present but null (no intermediate result), and
+            // shares are backfilled for results stored before they
+            // were recorded. The publicity note is likewise only
+            // exposed once the result is public.
+            $out['result'] = null;
+            $out['result_note'] = null;
+
+            if ($election->status === Election::STATUS_ENDED && $election->result_data) {
                 $decoded = json_decode((string) $election->result_data, true);
-                $out['result'] = is_array($decoded) ? $decoded : null;
+                $out['result'] = is_array($decoded) ? ElectionService::enrichResult($decoded) : null;
+                $note = ElectionConfig::resultNote();
+                $out['result_note'] = $note !== '' ? $note : null;
             }
         }
 

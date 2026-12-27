@@ -1,7 +1,7 @@
 <?php
 
 // Plain-PHP tests for the pure election logic (ranking/tie-break, date
-// order, quorum). ElectionService's FoF/core type hints are only loaded
+// order, quorum, vote shares / result backfill). ElectionService's FoF/core type hints are only loaded
 // when those methods are called, so this runs without Flarum:
 //   php tests/run.php
 
@@ -52,6 +52,38 @@ check('quorum off always met', ElectionService::evaluateQuorum(0, null)['met'], 
 check('quorum met', ElectionService::evaluateQuorum(50, 50.0)['met'], true);
 check('quorum not met', ElectionService::evaluateQuorum(50, 49.9)['met'], false);
 check('quorum unknown turnout blocked', ElectionService::evaluateQuorum(50, null)['met'], false);
+
+// --- vote shares / result publicity ---
+$shares = ElectionService::withShares($ranking['ranked'], 8, 9);
+check('total votes summed', $shares['total_votes'], 13);
+check('share denominator is participating households', [$shares['denominator'], $shares['denominator_kind']], [8, 'households']);
+check('share of participating households', array_column($shares['ranked'], 'share_percent'), [62.5, 62.5, 37.5]);
+check('share of total votes', array_column($shares['ranked'], 'vote_share_percent'), [38.5, 38.5, 23.1]);
+
+$byUsers = ElectionService::withShares($ranking['ranked'], null, 10);
+check('households unknown falls back to participating users', [$byUsers['denominator'], $byUsers['denominator_kind']], [10, 'users']);
+check('user-based share', $byUsers['ranked'][0]['share_percent'], 50.0);
+
+$zeroTurnout = ElectionService::withShares([['nominee_id' => 1, 'name' => '甲', 'votes' => 0]], 0, 0);
+check('zero turnout share is 0 not NaN', [$zeroTurnout['ranked'][0]['share_percent'], $zeroTurnout['ranked'][0]['vote_share_percent'], $zeroTurnout['denominator']], [0.0, 0.0, null]);
+
+// Old stored result (no shares) is backfilled on read; frozen shares stay.
+$legacy = ElectionService::enrichResult([
+    'winners' => [['nominee_id' => 12, 'name' => '乙', 'votes' => 5]],
+    'ranked' => $ranking['ranked'],
+    'turnout' => ['voter_households' => 8, 'voter_users' => 9, 'verified_households' => 20, 'turnout_percent' => 40.0],
+]);
+check('legacy result shares backfilled', $legacy['ranked'][0]['share_percent'], 62.5);
+check('legacy winner share backfilled', $legacy['winners'][0]['share_percent'], 62.5);
+check('legacy totals backfilled', [$legacy['total_votes'], $legacy['participating_households']], [13, 8]);
+
+$frozen = ElectionService::enrichResult([
+    'ranked' => [['nominee_id' => 12, 'name' => '乙', 'votes' => 5, 'share_percent' => 99.9, 'vote_share_percent' => 88.8]],
+    'turnout' => ['voter_households' => 8, 'voter_users' => 9],
+]);
+check('frozen shares not recomputed', $frozen['ranked'][0]['share_percent'], 99.9);
+
+check('percent formatting', [ElectionService::formatPercent(62.5), ElectionService::formatPercent(50.0), ElectionService::formatPercent(0)], ['62.5%', '50%', '0%']);
 
 if ($failures > 0) {
     fwrite(STDERR, "$failures failure(s)\n");

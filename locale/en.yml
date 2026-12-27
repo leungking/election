@@ -9,6 +9,10 @@ hooey-election:
     committee_group_name: Committee group name
     quorum_percent: Turnout quorum percent (0 = off)
     residence_membership_table: Residence membership table (empty = auto-detect)
+    show_result_shares: Show vote shares in published results
+    post_result_to_voting_discussion: Post result summary in the voting discussion
+    result_post_sticky: Pin the result discussion
+    result_note: Extra note on published results (optional)
   status:
     nomination: Nomination
     publicity: Publicity
