@@ -108,8 +108,20 @@ function statusLabel(status: string): string {
   return map[status] || status;
 }
 
+const ROLE_SECTIONS: [string, string][] = [
+  ['liaison', '楼栋联络员'],
+  ['hoa_prep', '业委会筹备组'],
+  ['volunteer', '小区志愿者'],
+  ['hoa_member', '业委会成员'],
+];
+const ROLE_STATUS: Record<string, string> = {
+  voting: '投票中', approved: '已当选', rejected: '未当选', cancelled: '已取消',
+};
+
 class ElectionsPage extends Component {
   elections: any[] = [];
+  roleElections: any[] = [];
+  votingId: number | null = null;
   canManage = false;
   loading = true;
   error: string | null = null;
@@ -126,6 +138,10 @@ class ElectionsPage extends Component {
 
   load() {
     this.loading = true;
+    req('GET', '/api/hooey/role-votes?all=1').then(
+      (res: any) => { this.roleElections = res.data || []; m.redraw(); },
+      () => { this.roleElections = []; }
+    );
     req('GET', '/api/hooey/elections').then(
       (res: any) => {
         this.elections = res.data || [];
@@ -139,6 +155,57 @@ class ElectionsPage extends Component {
         m.redraw();
       }
     );
+  }
+
+  voteRole(el: any, choice: string) {
+    if (this.votingId) return;
+    this.votingId = el.application_id;
+    req('POST', '/api/hooey/role-votes', { application_id: el.application_id, choice }).then(
+      (res: any) => {
+        this.votingId = null;
+        if (res.data) {
+          const i = this.roleElections.findIndex((x: any) => x.application_id === el.application_id);
+          if (i >= 0) this.roleElections[i] = res.data;
+        }
+        m.redraw();
+      },
+      (err: any) => { this.votingId = null; this.error = apiErr(err); m.redraw(); }
+    );
+  }
+
+  roleSection(role: string, label: string) {
+    const items = this.roleElections.filter((el: any) => el.role === role);
+    return m('div', [
+      m('h3', label),
+      items.length === 0
+        ? m('p', { style: { color: 'var(--muted-color)' } }, '暂无竞选。')
+        : items.map((el: any) =>
+            m('div', { style: CARD_STYLE }, [
+              m('div', { style: { fontWeight: 'bold', fontSize: '16px' } },
+                el.candidate_name + (el.scope ? '（' + el.scope + '）' : '')),
+              m('div', (ROLE_STATUS[el.status] || el.status)
+                + ' · 赞成 ' + el.support + ' · 反对 ' + el.oppose
+                + (el.status === 'voting' ? ' · 截止 ' + fmtUTC(el.vote_ends_at) : '')),
+              el.can_vote
+                ? m('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' } }, [
+                    m('button.Button' + (el.my_vote === 'support' ? '.Button--primary' : ''), {
+                      disabled: this.votingId === el.application_id,
+                      onclick: () => this.voteRole(el, 'support'),
+                    }, '支持'),
+                    m('button.Button' + (el.my_vote === 'oppose' ? '.Button--primary' : ''), {
+                      disabled: this.votingId === el.application_id,
+                      onclick: () => this.voteRole(el, 'oppose'),
+                    }, '反对'),
+                  ])
+                : el.is_candidate && el.status === 'voting'
+                  ? m('div', { style: { color: 'var(--muted-color)' } }, '申请人不能给自己投票。')
+                  : null,
+              el.discussion_id
+                ? m('div', { style: { marginTop: '8px' } }, [m(LinkButton, { href: '/d/' + el.discussion_id }, '竞选帖 →')])
+                : null,
+            ])
+          ),
+    ]);
   }
 
   submitCreate(e: any) {
@@ -176,13 +243,19 @@ class ElectionsPage extends Component {
   view() {
     const user = (app as any).session.user;
     if (!user) {
-      return m('div.container', [m('h2', '业委会选举'), m('p', '请登录后查看。')]);
+      return m('div.container', [m('h2', '我的选举'), m('p', '请登录后查看。')]);
     }
-    if (this.loading) return m('div.container', [m('h2', '业委会选举'), m('p', '加载中…')]);
-    if (this.error) return m('div.container', [m('h2', '业委会选举'), m('p', this.error)]);
+    if (this.loading) return m('div.container', [m('h2', '我的选举'), m('p', '加载中…')]);
+    if (this.error) return m('div.container', [m('h2', '我的选举'), m('p', this.error)]);
 
     return m('div.container', [
-      m('h2', '业委会选举'),
+      m('h2', '我的选举'),
+      m('div', { style: { margin: '6px 0 12px' } }, [
+        m(LinkButton, { href: '/my-roles' }, '我的身份（当前身份与申请） →'),
+      ]),
+      ...ROLE_SECTIONS.slice(0, 3).map(([role, label]) => this.roleSection(role, label)),
+      this.roleSection('hoa_member', '业委会成员'),
+      m('h3', '业委会整届选举'),
       this.notice ? m('div.Alert.Alert--success', this.notice) : null,
       this.canManage
         ? m('div', { style: CARD_STYLE }, [
@@ -201,7 +274,7 @@ class ElectionsPage extends Component {
           ])
         : null,
       this.elections.length === 0
-        ? m('p', '暂无选举。')
+        ? m('p', '暂无整届选举。')
         : this.elections.map((el: any) =>
             m('div', { style: CARD_STYLE }, [
               m('div', { style: { fontWeight: 'bold', fontSize: '16px' } }, el.title),
@@ -383,11 +456,11 @@ class ElectionPage extends Component {
   view() {
     const user = (app as any).session.user;
     if (!user) {
-      return m('div.container', [m('h2', '业委会选举'), m('p', '请登录后查看。')]);
+      return m('div.container', [m('h2', '我的选举'), m('p', '请登录后查看。')]);
     }
-    if (this.loading) return m('div.container', [m('h2', '业委会选举'), m('p', '加载中…')]);
+    if (this.loading) return m('div.container', [m('h2', '我的选举'), m('p', '加载中…')]);
     if (this.error || !this.election) {
-      return m('div.container', [m('h2', '业委会选举'), m('p', this.error || '选举不存在。')]);
+      return m('div.container', [m('h2', '我的选举'), m('p', this.error || '选举不存在。')]);
     }
 
     const el = this.election;
