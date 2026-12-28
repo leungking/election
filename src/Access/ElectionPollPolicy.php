@@ -99,7 +99,9 @@ class ElectionPollPolicy extends AbstractPolicy
         // too. When the membership table cannot be detected at all,
         // fall back to the resident-group rule instead of locking
         // every voter out (the self-check warns about that state).
-        $residenceIds = ResidenceMembership::residenceIdsForUser((int) $actor->id);
+        // Owner-only ballot: resident-code members have no
+        // committee voting right.
+        $residenceIds = ResidenceMembership::ownerResidenceIdsForUser((int) $actor->id);
 
         if ($residenceIds === []) {
             if (ResidenceMembership::table() !== null

@@ -45,6 +45,7 @@ class ResidenceMembership
     private static bool $hasStatus = false;
     private static bool $hasDeletedAt = false;
     private static bool $hasExpiresAt = false;
+    private static bool $hasRole = false;
 
     public static function resetCache(): void
     {
@@ -54,6 +55,7 @@ class ResidenceMembership
         self::$hasStatus = false;
         self::$hasDeletedAt = false;
         self::$hasExpiresAt = false;
+        self::$hasRole = false;
     }
 
     private static function connection(): ConnectionInterface
@@ -99,6 +101,7 @@ class ResidenceMembership
                         self::$hasStatus = $schema->hasColumn($candidate, 'status');
                         self::$hasDeletedAt = $schema->hasColumn($candidate, 'deleted_at');
                         self::$hasExpiresAt = $schema->hasColumn($candidate, 'expires_at');
+                        self::$hasRole = $schema->hasColumn($candidate, 'role');
 
                         return;
                     }
@@ -201,6 +204,34 @@ class ResidenceMembership
         }
 
         return $map;
+    }
+
+    /**
+     * Residence ids where the user is an OWNER. Committee voting
+     * right belongs to owners; resident-code members (family/tenant)
+     * have none. Without a role column this degrades to all active
+     * memberships (legacy tables).
+     *
+     * @return int[]
+     */
+    public static function ownerResidenceIdsForUser(int $userId): array
+    {
+        $query = self::query();
+
+        if ($query === null) {
+            return [];
+        }
+        if (self::$hasRole) {
+            $query->where('role', 'owner');
+        }
+
+        return array_map('intval', $query->where('user_id', $userId)
+            ->pluck(self::$residenceColumn)->all());
+    }
+
+    public static function isOwner(int $userId): bool
+    {
+        return self::ownerResidenceIdsForUser($userId) !== [];
     }
 
     /** @return int[] residence ids the user actively belongs to */
