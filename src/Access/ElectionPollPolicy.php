@@ -34,8 +34,7 @@ use Hooey\Election\ResidenceMembership;
  *
  * One-house-one-vote, same rules for admins: the actor must be an
  * active account (email confirmed, not suspended) holding an active
- * (not revoked, not expired) residence membership, and no other
- * member of any of the actor's households may have voted already.
+ * (not revoked, not expired) residence membership, any eligible co-owner may change the household ballot before deadline, last submission wins.
  * The actor's own existing vote never blocks them (change-vote stays
  * possible while their membership is active).
  *
@@ -118,28 +117,9 @@ class ElectionPollPolicy extends AbstractPolicy
             return $this->deny();
         }
 
-        // Own vote already cast: changing it must stay possible.
-        $ownVote = PollVote::where('poll_id', (int) $poll->id)
-            ->where('user_id', (int) $actor->id)
-            ->exists();
-
-        if ($ownVote) {
-            return null;
-        }
-
-        // Co-members whose membership expired after they voted still
-        // represent the household.
-        $coMembers = ResidenceMembership::coMemberIds((int) $actor->id, true);
-
-        if ($coMembers === []) {
-            return null;
-        }
-
-        $householdAlreadyVoted = PollVote::where('poll_id', (int) $poll->id)
-            ->whereIn('user_id', $coMembers)
-            ->exists();
-
-        return $householdAlreadyVoted ? $this->deny() : null;
+        // Co-owners may change the household ballot before deadline;
+        // PollVotesChanged listener removes co-owner votes, last wins.
+        return null;
     }
 
     /**

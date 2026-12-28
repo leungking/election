@@ -7,6 +7,8 @@ use Hooey\Election\Api\Controllers\ElectionActionController;
 use Hooey\Election\Api\Controllers\ElectionController;
 use Hooey\Election\Api\Controllers\ElectionNominationController;
 use Hooey\Election\Api\Controllers\ElectionSelfCheckController;
+use FoF\Polls\Events\PollVotesChanged;
+use Hooey\Election\Listener\ReplaceHouseholdVote;
 
 return [
     (new Extend\Frontend('forum'))
@@ -38,6 +40,7 @@ return [
 
     // One-house-one-vote + hide live counts on election polls, layered
     // over FoF Polls' own PollPolicy (DENY wins in the Gate).
+    (new Extend\Event())->listen(PollVotesChanged::class, ReplaceHouseholdVote::class),
     (new Extend\Policy())
         ->modelPolicy(Poll::class, ElectionPollPolicy::class),
 
